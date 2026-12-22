@@ -224,9 +224,6 @@ struct PlayerPool final : public IPlayerPool, public NetworkEventHandler, public
 						return false;
 					}
 
-					// weapon_id_fix.hpp: the SDK version rejects every weapon ID
-					// outside the base-game table, so a client-mod weapon
-					// (100+) could never report taken damage.
 					if (!isWeaponForTakenDamageValidFixed(onPlayerGiveTakeDamageRPC.WeaponID))
 					{
 						return false;
@@ -267,18 +264,13 @@ struct PlayerPool final : public IPlayerPool, public NetworkEventHandler, public
 					return false;
 				}
 
-				// weapon_id_fix.hpp - THE root cause of "custom weapons deal no
-				// damage": this RPC carries the real weapon ID (unlike the
-				// bullet-sync packet, whose weapon byte the gamemode rewrites
-				// to 24), so every shot with a client-mod weapon ID was dropped
-				// here and OnPlayerGiveDamage never fired for it.
 				auto slot = getWeaponSlotFixed(onPlayerGiveTakeDamageRPC.WeaponID);
 				if (slot == INVALID_WEAPON_SLOT)
 				{
 					return false;
 				}
 
-				if (!peer.areWeaponsAllowed()/* && (0 < onPlayerGiveTakeDamageRPC.WeaponID && onPlayerGiveTakeDamageRPC.WeaponID <= 46)*/)
+				if (!peer.areWeaponsAllowed())
 				{
 					// They were shooting and shouldn't be.
 					return false;
@@ -687,13 +679,6 @@ struct PlayerPool final : public IPlayerPool, public NetworkEventHandler, public
 
 			Player& player = static_cast<Player&>(peer);
 
-			// Don't drop the whole foot sync (position, keys, health, ...)
-			// just because the currently armed weapon ID isn't one of the
-			// standard SA-MP weapons - custom weapon IDs are legitimate here
-			// too, and rejecting every packet made the player appear frozen
-			// (dropped out of sync -> looks AFK) to everyone else for as long
-			// as they kept holding one.
-
 			footSync.PlayerID = player.poolID;
 			footSync.Rotation *= player.rotTransform_;
 
@@ -946,11 +931,6 @@ struct PlayerPool final : public IPlayerPool, public NetworkEventHandler, public
 
 			Player& player = static_cast<Player&>(peer);
 
-			// weapon_id_fix.hpp: accept client-mod weapon IDs here too. The
-			// gamemode currently rewrites this packet's weapon byte to 24
-			// before we ever see it (protection/packets.inc) precisely to get
-			// past the vanilla-only check; this makes that workaround optional
-			// rather than load-bearing.
 			if (!isWeaponShootableFixed(bulletSync.WeaponID))
 			{
 				return false; // They're sending data for a weapon that doesn't shoot
@@ -1143,13 +1123,6 @@ struct PlayerPool final : public IPlayerPool, public NetworkEventHandler, public
 			{
 				return false;
 			}
-
-			// Don't drop the whole sync packet (position, keys, health, ...)
-			// just because the reported driveby weapon ID isn't one of the
-			// standard SA-MP weapons - custom weapon IDs are legitimate here
-			// too, and rejecting the packet made the player appear frozen
-			// (dropped out of sync -> looks AFK) to everyone else for as long
-			// as they kept aiming with one.
 
 			ScopedPoolReleaseLock lock(*self.vehiclesComponent, *vehiclePtr);
 			IVehicle& vehicle = *lock.entry;
@@ -1399,9 +1372,6 @@ struct PlayerPool final : public IPlayerPool, public NetworkEventHandler, public
 			{
 				return false;
 			}
-
-			// See the comment in PlayerVehicleSyncHandler - an unrecognised
-			// driveby weapon ID must not drop the whole passenger sync.
 
 			ScopedPoolReleaseLock lock(*self.vehiclesComponent, *vehiclePtr);
 			IVehicle& vehicle = *lock.entry;

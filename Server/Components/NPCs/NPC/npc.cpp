@@ -16,11 +16,6 @@
 #include "../Playback/playback.hpp"
 #include "../Node/node.hpp"
 #include <Server/Components/Vehicles/vehicle_seats.hpp>
-// Not <Server/Components/Vehicles/vehicle_seats_fix.hpp> - that angle-bracket
-// form only resolves through -I../SDK/include (the SDK vendors a mirrored
-// Server/Components/... tree under SDK/include/ for exactly this include
-// style); this header lives in the real Server/Components/Vehicles/ of the
-// main repo, which isn't on that include path, so it needs a relative include.
 #include "../../Vehicles/vehicle_seats_fix.hpp"
 
 NPC::NPC(NPCComponent* component, IPlayer* playerPtr)
@@ -175,24 +170,13 @@ NPC::NPC(NPCComponent* component, IPlayer* playerPtr)
 	passengerSync_.HealthArmour = { 100.0f, 0.0f };
 	passengerSync_.DriveBySeatAdditionalKeyWeapon = 0;
 
-	// BUGFIX (main-repo, not a submodule file): initial values for aim sync
-	// values. footSync_/driverSync_/passengerSync_ above were all explicitly
-	// initialised here, but aimSync_/prevAimSync_ were not - and
-	// NetCode::Packet::PlayerAimSync is a plain struct with no default member
-	// initialisers, so every one of its fields started out as whatever
-	// happened to be on the heap. That garbage went straight out over the
-	// wire: sendAimSync() writes aimSync_ verbatim, and it is reachable before
-	// any code has computed a real value (updateAim() only ever assigns
-	// CamFrontVector/CamMode, and CamPos only gets a real value once the NPC
-	// aims at something via updateAimData()). Confirmed on a live server by an
-	// external anticheat (Rakcheat) logging a taxi NPC's CamFrontVector as
-	// ~4.1e28 / -9.8e28 and flagging it every single tick for the NPC's whole
-	// session, entirely independently of what the NPC was doing.
+	// Aim sync can run before the NPC acquires a target.
+	aimSync_.PlayerID = 0;
 	aimSync_.CamMode = 0;
 	aimSync_.CamFrontVector = { 0.0f, 0.0f, 0.0f };
 	aimSync_.CamPos = initialPosition;
 	aimSync_.AimZ = 0.0f;
-	aimSync_.ZoomWepState = 0; // union: also zeroes CamZoom + WeaponState
+	aimSync_.ZoomWepState = 0;
 	aimSync_.AspectRatio = 0;
 	prevAimSync_ = aimSync_;
 }
@@ -341,10 +325,6 @@ void NPC::spawn()
 	vehicle_ = nullptr;
 	vehicleSeat_ = SEAT_NONE;
 	enteringVehicle_ = false;
-	// BUGFIX (main-repo, not a submodule file): exitingVehicle_ was the only
-	// vehicle flag this reset missed. A spawn while an exit was pending left it
-	// set, and tick() then called removeFromVehicle() 1500 ms into the new life
-	// - ejecting an NPC that had just been placed in a vehicle.
 	exitingVehicle_ = false;
 	vehicleToEnter_ = nullptr;
 	vehicleSeatToEnter_ = SEAT_NONE;
@@ -440,12 +420,6 @@ bool NPC::move(Vector3 pos, NPCMoveType moveType, float moveSpeed, float stopRan
 		return false;
 	}
 
-	// BUGFIX (main-repo, not a submodule file): a passenger has to leave the
-	// vehicle before it can walk anywhere, exactly like a driver. Only the
-	// driver case was handled, so an NPC passenger told to move kept vehicle_
-	// and vehicleSeat_ set: it went on sending passenger sync from inside the
-	// car while advance() walked its position away, and stayed "seated" as far
-	// as every other check was concerned.
 	if (moveType != NPCMoveType_Drive
 		&& (player_->getState() == PlayerState_Driver || player_->getState() == PlayerState_Passenger))
 	{
@@ -1541,14 +1515,7 @@ void NPC::enterVehicle(IVehicle& vehicle, uint8_t seatId, NPCMoveType moveType)
 
 void NPC::exitVehicle()
 {
-	// BUGFIX (main-repo, not a submodule file): cancel any pending entry.
-	// "Get out" and "get in" were tracked by two independent sets of state,
-	// and exiting left the entry state untouched - so an NPC told to enter and
-	// then to exit (or told to exit while still walking to the car) would be
-	// seated again by the entry-completion branch in tick(), or walked back to
-	// the car by the vehicleToEnter_ check after a move finishes. From the
-	// outside that looks exactly like "the NPC gets out and is immediately put
-	// back in".
+	// Cancel pending entry so the next tick cannot seat the NPC again.
 	enteringVehicle_ = false;
 	jackingVehicle_ = false;
 	vehicleToEnter_ = nullptr;
@@ -1559,13 +1526,7 @@ void NPC::exitVehicle()
 		return;
 	}
 
-	// BUGFIX (main-repo, not a submodule file): an exit already in progress
-	// must not be restarted. tick() only completes the exit once 1500 ms have
-	// passed since vehicleEnterExitUpdateTime_, and every call to this
-	// function reset that stamp - so a caller polling faster than 1.5 s (the
-	// gamemode's fakeplayer timer runs every second, the taxi job's poll every
-	// 500 ms) pushed the deadline back forever and the NPC never actually got
-	// out.
+	// Repeated exit requests must preserve the original animation deadline.
 	if (exitingVehicle_)
 	{
 		return;
@@ -1598,28 +1559,14 @@ bool NPC::putInVehicle(IVehicle& vehicle, uint8_t seat)
 		return false;
 	}
 
-	// BUGFIX (main-repo, not a submodule file): drop any pending exit/entry.
-	// Without this, a putInVehicle() issued while an exit was still counting
-	// down got undone ~1.5 s later by tick()'s exit branch calling
-	// removeFromVehicle() - the NPC was seated and then silently thrown back
-	// out, with nothing in the script having asked for it.
+	// A pending exit would undo this placement on a later tick.
 	exitingVehicle_ = false;
 	enteringVehicle_ = false;
 	jackingVehicle_ = false;
 	vehicleToEnter_ = nullptr;
 	vehicleSeatToEnter_ = SEAT_NONE;
 
-	// BUGFIX (main-repo, not a submodule file): a move in progress has to end
-	// here too. Nothing else clears moving_ on this path, so an NPC that was still
-	// walking when the script called NPC_PutInVehicle() stayed "moving" for the
-	// whole ride: tick() keeps calling advance() for it, advance() keeps walking
-	// position_ towards a target the NPC can no longer reach on foot, and the
-	// moment that target happens to fall inside stopRange_ (or one step of it)
-	// advance() fires onNPCFinishMove for a seated passenger. Scripts treat that
-	// event as "arrived where I sent you", so a taxi NPC was silently ejected
-	// from the moving car mid-trip and then destroyed - it looked like the NPC
-	// just quit. The forced-entry path is the common one in practice: gamemodes
-	// fall back to NPC_PutInVehicle() when NPC_EnterVehicle() times out.
+	// Prevent an on-foot move from completing while the NPC is seated.
 	stopMove();
 
 	setPositionHandled(vehicle.getPosition(), true);
@@ -1643,15 +1590,6 @@ bool NPC::removeFromVehicle()
 		return false;
 	}
 
-	// BUGFIX (main-repo, not a submodule file): once we are actually out of a
-	// vehicle, no enter/exit request may still be pending. This function is
-	// reached from several places that are not the exit branch of tick() -
-	// setPosition(), move(), respawn(), the death handler and the
-	// NPC_RemoveFromVehicle() native - and none of them used to clear this
-	// state, so a leftover enteringVehicle_/vehicleToEnter_ would put the NPC
-	// straight back into the vehicle a couple of seconds later. Placed after
-	// the !vehicle_ guard above on purpose: enterVehicle() sets vehicleToEnter_
-	// and then calls move(), and that pending entry must survive.
 	enteringVehicle_ = false;
 	exitingVehicle_ = false;
 	jackingVehicle_ = false;
@@ -2173,38 +2111,11 @@ void NPC::updateAim()
 		aimSync_.CamMode = 0;
 		// Convert the player angle to radians
 
-		// BUGFIX (main-repo, not a submodule file): keep CamPos tracking the
-		// NPC. It is written verbatim into every aim-sync packet
-		// (sendAimSync()), but the only other place that assigns it is
-		// updateAimData(), which runs solely when the NPC is aiming at
-		// something. An NPC that never aims - a taxi driver, a fakeplayer -
-		// therefore reported a camera position that never moved from wherever
-		// it was left (before the constructor fix above: uninitialised
-		// memory), while its foot sync said it was walking across the map.
-		// Same expression updateAimData() uses, so the two paths agree.
+		// Without a target, updateAimData() does not refresh the camera position.
 		aimSync_.CamPos = getPosition() + aimOffsetFrom_;
 
 		float angle = glm::radians(player_->getRotation().ToEuler().z);
 		// Calculate the camera target
-		// BUGFIX (main-repo, not a submodule file): the Y component read
-		// aimSync_.CamPos.z instead of aimSync_.CamPos.y - by itself just a
-		// wrong-axis offset, but combined with the subtraction below it broke
-		// this component's cancellation. X and Z both correctly reduce to
-		// (CamPos.<axis> +/- small delta) - CamPos.<axis> = small delta,
-		// independent of whatever CamPos itself holds (garbage or not) - Y
-		// used .z on the way in but .y on the way out, so instead of
-		// cancelling it produced (CamPos.z - CamPos.y) + delta. CamPos is
-		// only ever set from real NPC state (updateAimData()/spawn), never
-		// explicitly zero-initialised, so for any NPC that reaches this
-		// "not aiming" branch before its first real aim update, CamPos.y is
-		// uninitialised stack memory - leaked into every AimSync packet's Y
-		// component from then on, every tick, for the NPC's whole session.
-		// Confirmed via a live server log: Rakcheat (anticheat) flagging a
-		// taxi-job NPC's CamFrontVector.y as ~7.14e34 on essentially every
-		// tick well before and during a vehicle-entry attempt - a constant,
-		// per-tick stream of garbage is a far more direct explanation for
-		// NPCs getting kicked/disconnected than the vehicle-entry-specific
-		// fixes above, and isn't specific to custom vehicle models at all.
 		Vector3 vecTarget(aimSync_.CamPos.x - glm::sin(angle) * 0.2f,
 			aimSync_.CamPos.y + glm::cos(angle) * 0.2f,
 			aimSync_.CamPos.z);
@@ -2853,30 +2764,7 @@ void NPC::tick(Microseconds elapsed, TimePoint now)
 						}
 					}
 
-					// BUGFIX (main-repo, not a submodule file): keep position_
-					// tracking the vehicle while riding as a passenger.
-					// position_ is only ever assigned by the constructor,
-					// setPosition(), setVehiclePosition() and advance() - none
-					// of which run for a seated passenger - so getPosition()
-					// kept returning the spot where the NPC boarded, however
-					// far the vehicle then drove. Every distance check against
-					// an NPC passenger was therefore wrong, including
-					// followingPlayer_ below and any script-side check via
-					// NPC_GetPosition.
-					//
-					// Concretely, this is what made a fakeplayer bounce in and
-					// out of its owner's car forever: the gamemode's
-					// FakePlayer_OnSecondTimer sees the (stale) distance grow
-					// past its threshold and calls NPC_SetPosition, which goes
-					// through NPC::setPosition() -> removeFromVehicle(), i.e.
-					// it ejects the NPC; a second later the same timer sees an
-					// on-foot NPC next to a driving owner and puts it straight
-					// back in, freezing position_ again.
-					//
-					// Drivers are deliberately excluded: for a driver the NPC's
-					// own position IS the authority (advance() moves it and the
-					// driver sync feeds the vehicle from it), so copying the
-					// vehicle back onto it would fight the movement code.
+					// Passengers follow the vehicle, while drivers control its position.
 					if (vehicle_ && vehicleSeat_ != SEAT_NONE && vehicleSeat_ != 0)
 					{
 						position_ = vehicle_->getPosition();
@@ -2988,17 +2876,6 @@ void NPC::tick(Microseconds elapsed, TimePoint now)
 							}
 						}
 
-						// BUGFIX (main-repo, not a submodule file): the
-						// !exitingVehicle_ half of this condition. Entering and
-						// exiting share a single timestamp
-						// (vehicleEnterExitUpdateTime_) but are two independent
-						// flags read by two independent branches of this tick,
-						// so with both set the exit completed at 1500 ms and
-						// the entry then completed at 2500 ms and teleported
-						// the NPC straight back into the vehicle it had just
-						// stepped out of. exitVehicle() now clears the entry
-						// state outright; this guard makes that mutual
-						// exclusion explicit rather than implied.
 						if (enteringVehicle_ && !exitingVehicle_)
 						{
 							if (duration_cast<Milliseconds>(now - vehicleEnterExitUpdateTime_).count() > (jackingVehicle_ ? 5800 : 2500))
@@ -3190,14 +3067,6 @@ void NPC::tick(Microseconds elapsed, TimePoint now)
 
 			if (duration_cast<Milliseconds>(now - lastAimSyncUpdate_).count() > npcComponent_->getAimSyncRate())
 			{
-				// BUGFIX (main-repo, not a submodule file): compute, then
-				// send. These two calls used to be the other way round, so
-				// every aim-sync packet carried the values computed one tick
-				// earlier - and the very first one carried whatever aimSync_
-				// held before anything had computed it at all (see the
-				// constructor). Ordering it this way also means CamPos (set in
-				// updateAim() above) matches the foot sync sent in the same
-				// tick instead of lagging a tick behind it.
 				updateAim();
 				sendAimSync();
 

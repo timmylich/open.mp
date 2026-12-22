@@ -43,9 +43,6 @@ private:
 				return false;
 			}
 
-			// weapon_id_fix.hpp: without this a client-mod weapon ID (100+)
-			// could never damage an actor - same vanilla-only weapon table
-			// restriction as the player damage RPCs in player_pool.hpp.
 			if (!isWeaponForTakenDamageValidFixed(onPlayerDamageActorRPC.WeaponID))
 			{
 				return false;

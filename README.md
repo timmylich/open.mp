@@ -2,6 +2,15 @@
 
 ![status](https://github.com/openmultiplayer/open.mp/workflows/Build/badge.svg)
 
+## About this fork
+
+This fork extends upstream open.mp for modified clients.
+
+* Custom vehicle models can spawn without a preload entry. Missing seat data defaults to eight passengers and model 400's seat offsets for NPCs.
+* Weapon and ammo updates accept custom IDs. Damage and bullet sync recognise weapon IDs 100?255.
+* NPCs track passenger positions and handle interrupted vehicle entry, exit and movement. Aim sync uses the current tick's camera data.
+* Custom skin IDs extend to 40,000 and custom object IDs to ?40,000. The server supports 1,024 textdraws per player.
+
 ## Structure
 
 | Path | Content |

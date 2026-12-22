@@ -1270,13 +1270,7 @@ public:
 
 	void giveWeapon(WeaponSlotData weapon) override
 	{
-		// `slot()` only recognises the standard SA-MP weapon IDs; it returns
-		// INVALID_WEAPON_SLOT for anything else (e.g. custom weapon IDs used
-		// by modified clients).  That's fine when weapons aren't allowed and
-		// we have nowhere to cache the slot for later, but it must not stop
-		// the give-weapon RPC from reaching the client when weapons *are*
-		// allowed - the client (or its mods) is free to do what it wants
-		// with an ID we don't recognise.
+		// Custom weapons can be sent directly but have no slot for deferred updates.
 		auto slot = weapon.slot();
 		if (areWeaponsAllowed())
 		{
@@ -1338,8 +1332,6 @@ removeWeapon_has_weapon:
 
 	void setWeaponAmmo(WeaponSlotData weapon) override
 	{
-		// See the comment in giveWeapon() - an unrecognised/custom weapon ID
-		// must still reach the client when weapons are allowed.
 		auto slot = weapon.slot();
 		if (areWeaponsAllowed())
 		{
